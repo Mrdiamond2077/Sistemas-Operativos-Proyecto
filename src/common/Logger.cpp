@@ -30,7 +30,10 @@ const char* colorFor(LogCategory c) {
 
 void Logger::setFileSystem(FileSystem* fs) { g_fs = fs; }
 
-void Logger::resetClock() { g_startNs = std::chrono::steady_clock::now().time_since_epoch().count(); }
+void Logger::resetClock() {
+    g_startNs = std::chrono::steady_clock::now().time_since_epoch().count();
+    g_fullWarned = false;  // nueva simulación / nuevo formato puede volver a persistir
+}
 
 double Logger::elapsedSeconds() {
     long long now = std::chrono::steady_clock::now().time_since_epoch().count();

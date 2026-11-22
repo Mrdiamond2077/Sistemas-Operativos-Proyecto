@@ -9,6 +9,7 @@
 //   - Módulo 4 (Montoya) : E/S y Planificación de Cintas de Equipaje (Disco)
 //   - Módulo 5 (Común)   : Sistema de Archivos FAT + Matriz de Control de Acceso
 // =============================================================================
+#include <exception>
 #include <iostream>
 #include <optional>
 #include <string>
@@ -28,11 +29,7 @@
 namespace {
 std::optional<Session> authenticate(AccessControl& ac) {
     Console::header("INICIO DE SESION - TORRE DE CONTROL MANUEL CARLOS PIAR");
-    Console::println(
-        "Cuentas disponibles para pruebas:\n"
-        "  - director    / admin123   (Administrador / Director de Operaciones)\n"
-        "  - controlador / torre123   (Controlador Aereo)\n"
-        "  - tecnico     / mant123    (Tecnico de Mantenimiento)\n");
+    Console::println("Credenciales de demostracion: consulte INFORME_PROYECTO.md, seccion 5.");
 
     while (true) {
         std::string user = Console::readLine("Usuario (o 'salir'): ");
@@ -46,7 +43,7 @@ std::optional<Session> authenticate(AccessControl& ac) {
 }
 }  // namespace
 
-int main() {
+int runApp() {
     Console::init();
 
     auto& fs = FileSystem::instance();
@@ -57,6 +54,7 @@ int main() {
     Logger::setFileSystem(&fs);
 
     AccessControl ac;
+    ac.loadState();
     auto session = authenticate(ac);
     if (!session) return 0;
 
@@ -97,4 +95,13 @@ int main() {
 
     Console::ok("Sistema apagado de forma segura.");
     return 0;
+}
+
+int main() {
+    try {
+        return runApp();
+    } catch (const std::exception& e) {
+        Console::ok(std::string("Salida controlada: ") + e.what());
+        return 0;
+    }
 }

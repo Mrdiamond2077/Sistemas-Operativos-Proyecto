@@ -13,44 +13,64 @@ VirtualMemory::VirtualMemory(int numFrames, int pageSize, int pagesPerFlight, Pa
       pageSize_(pageSize > 0 ? pageSize : 64),
       pagesPerFlight_(pagesPerFlight > 0 ? pagesPerFlight : 4),
       alg_(alg),
-      frames_(numFrames_) {}
+      frames_(numFrames_ > 0 ? numFrames : 1) {}
 
 int VirtualMemory::selectVictimFrame() {
     if (alg_ == PageAlgorithm::FIFO) {
-        int victim = fifoQueue_.front();
-        fifoQueue_.pop_front();
-        return victim;
+        while (!fifoQueue_.empty()) {
+            int victim = fifoQueue_.front();
+            fifoQueue_.pop_front();
+            if (victim >= 0 && victim < numFrames_ && frames_[victim].occupied) return victim;
+        }
+        for (int f = 0; f < numFrames_; ++f)
+            if (frames_[f].occupied) return f;
+        return 0;
     }
     if (alg_ == PageAlgorithm::LRU) {
-        int victim = 0;
+        int victim = -1;
         uint64_t oldest = std::numeric_limits<uint64_t>::max();
         for (int f = 0; f < numFrames_; ++f) {
             const auto& fi = frames_[f];
+            if (!fi.occupied) continue;
             uint64_t lu = pageTables_[fi.pid][fi.page].lastUsedTick;
-            if (lu < oldest) {
+            if (victim < 0 || lu < oldest) {
                 oldest = lu;
                 victim = f;
             }
         }
-        return victim;
+        return victim >= 0 ? victim : 0;
     }
     // Algoritmo del Reloj (Segunda Oportunidad)
-    while (true) {
+    for (int checked = 0; checked < numFrames_ * 2; ++checked) {
         const auto& fi = frames_[clockHand_];
-        auto& pte = pageTables_[fi.pid][fi.page];
-        if (!pte.referenced) {
-            int victim = clockHand_;
-            clockHand_ = (clockHand_ + 1) % numFrames_;
-            return victim;
+        if (fi.occupied) {
+            auto& pte = pageTables_[fi.pid][fi.page];
+            if (!pte.referenced) {
+                int victim = clockHand_;
+                clockHand_ = (clockHand_ + 1) % numFrames_;
+                return victim;
+            }
+            pte.referenced = false;  // segunda oportunidad
         }
-        pte.referenced = false;  // segunda oportunidad
         clockHand_ = (clockHand_ + 1) % numFrames_;
     }
+    for (int f = 0; f < numFrames_; ++f)
+        if (frames_[f].occupied) return f;
+    return 0;
 }
 
 TranslationResult VirtualMemory::accessTrace(int pid, const std::string& flightId, int virtualAddr,
                                              const RadarTrace& trace, bool writeOp) {
-    std::lock_guard<std::mutex> lk(m_);
+    TranslationResult res;
+    res.pid = pid;
+    res.virtualAddress = virtualAddr;
+
+    if (virtualAddr < 0) {
+        res.invalidAddress = true;
+        return res;
+    }
+
+    std::unique_lock<std::mutex> lk(m_);
     tickCounter_++;
     accesses_++;
 
@@ -60,7 +80,6 @@ TranslationResult VirtualMemory::accessTrace(int pid, const std::string& flightI
     auto& pt = pageTables_[pid];
     if (pt.empty()) pt.resize(pagesPerFlight_);
 
-    TranslationResult res;
     res.pid = pid;
     res.virtualPage = vPage;
     res.offset = offset;
@@ -96,12 +115,16 @@ TranslationResult VirtualMemory::accessTrace(int pid, const std::string& flightI
         targetFrame = selectVictimFrame();
         FrameInfo& old = frames_[targetFrame];
         PageTableEntry& oldPte = pageTables_[old.pid][old.page];
+        uint64_t oldKey = (static_cast<uint64_t>(old.pid) << 16) | static_cast<uint64_t>(old.page);
         if (oldPte.dirty) {
-            uint64_t key = (static_cast<uint64_t>(old.pid) << 16) | static_cast<uint64_t>(old.page);
-            swapArea_[key] = old.data;
+            swapArea_[oldKey] = old.data;
             oldPte.inSwap = true;
             swapWrites_++;
             res.swapOut = true;
+        } else {
+            // Evicción limpia: no debe quedar rastro de un swap anterior.
+            swapArea_.erase(oldKey);
+            oldPte.inSwap = false;
         }
         res.evictedInfo = old.flightId + " (pag " + std::to_string(old.page) + ") de Marco " +
                           std::to_string(targetFrame) + (res.swapOut ? " -> SWAP" : "");
@@ -113,10 +136,15 @@ TranslationResult VirtualMemory::accessTrace(int pid, const std::string& flightI
 
     // Cargar nueva página en targetFrame (si estaba en Swap, se recupera)
     uint64_t key = (static_cast<uint64_t>(pid) << 16) | static_cast<uint64_t>(vPage);
-    if (pte.inSwap && swapArea_.count(key) && !writeOp) {
-        frames_[targetFrame].data = swapArea_[key];
+    auto swapIt = swapArea_.find(key);
+    if (pte.inSwap && swapIt != swapArea_.end() && !writeOp) {
+        frames_[targetFrame].data = swapIt->second;
+        swapArea_.erase(swapIt);
+        swapIns_++;
+        pte.inSwap = false;
     } else {
         frames_[targetFrame].data = trace;
+        swapArea_.erase(key);  // los datos nuevos sustituyen a cualquier copia vieja
     }
 
     frames_[targetFrame].occupied = true;
@@ -140,7 +168,9 @@ TranslationResult VirtualMemory::accessTrace(int pid, const std::string& flightI
     msg << "FALLO DE PAGINA [" << toString(alg_) << "] " << flightId << " DV=" << virtualAddr << " (Pag " << vPage
         << "+Off " << offset << ") -> Marco " << targetFrame << " DF=" << res.physicalAddress;
     if (!res.evictedInfo.empty()) msg << " | Reemplazo: " << res.evictedInfo;
-    Logger::log(LogCategory::MEMORIA, "MEMORIA", msg.str(), config().echoMemory);
+    std::string logMessage = msg.str();
+    lk.unlock();  // no mantener m_ durante E/S de bitácora
+    Logger::log(LogCategory::MEMORIA, "MEMORIA", logMessage, config().echoMemory);
 
     return res;
 }
@@ -207,6 +237,6 @@ void VirtualMemory::printStats() const {
     std::lock_guard<std::mutex> clk(Console::mutex());
     double hr = accesses_ > 0 ? 100.0 * (accesses_ - faults_) / accesses_ : 0.0;
     std::cout << "Algoritmo: " << toString(alg_) << " | Accesos: " << accesses_ << " | Fallos: " << faults_
-              << " | Aciertos: " << std::fixed << std::setprecision(1) << hr << "% | Escritas a Swap: " << swapWrites_
-              << std::endl;
+              << " | Aciertos: " << std::fixed << std::setprecision(1) << hr << "% | Swap OUT: " << swapWrites_
+              << " | Swap IN: " << swapIns_ << std::endl;
 }

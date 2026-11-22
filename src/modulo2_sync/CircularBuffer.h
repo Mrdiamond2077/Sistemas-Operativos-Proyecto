@@ -30,7 +30,12 @@ public:
 
         // Adquirir permiso del semáforo de espacios libres (siempre > 0 aquí)
         freeSlots_.acquire();
-        buf_[tail_] = std::move(item);
+        try {
+            buf_[tail_] = std::move(item);
+        } catch (...) {
+            freeSlots_.release();  // restaurar invariante si la asignación falla
+            throw;
+        }
         tail_ = (tail_ + 1) % cap_;
         count_++;
         totalProduced_++;
@@ -46,13 +51,19 @@ public:
         if (count_ == 0 && stopped_) return std::nullopt;
 
         filledSlots_.acquire();
-        T item = std::move(buf_[head_]);
+        std::optional<T> item;
+        try {
+            item.emplace(std::move(buf_[head_]));
+        } catch (...) {
+            filledSlots_.release();  // restaurar invariante si el move-constructor falla
+            throw;
+        }
         head_ = (head_ + 1) % cap_;
         count_--;
         totalConsumed_++;
         freeSlots_.release();
         notFull_.notify_one();
-        return item;
+        return *item;
     }
 
     // Extracción no bloqueante (para el despachador por ticks)
@@ -60,13 +71,19 @@ public:
         std::lock_guard<std::mutex> lk(m_);
         if (count_ == 0) return std::nullopt;
         filledSlots_.acquire();
-        T item = std::move(buf_[head_]);
+        std::optional<T> item;
+        try {
+            item.emplace(std::move(buf_[head_]));
+        } catch (...) {
+            filledSlots_.release();  // restaurar invariante si el move-constructor falla
+            throw;
+        }
         head_ = (head_ + 1) % cap_;
         count_--;
         totalConsumed_++;
         freeSlots_.release();
         notFull_.notify_one();
-        return item;
+        return *item;
     }
 
     void stop() {

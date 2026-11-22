@@ -4,6 +4,7 @@
 #include <iomanip>
 #include <iostream>
 #include <random>
+#include <set>
 #include <sstream>
 
 #include "../common/Console.h"
@@ -30,7 +31,9 @@ void FlightCatalog::loadDefault() {
 }
 
 void FlightCatalog::generateRandom(int n, unsigned seed) {
-    std::mt19937 rng(seed);
+    // Cada generación usa una semilla distinta, pero la semilla base sigue
+    // siendo reproducible desde la configuración.
+    std::mt19937 rng(seed + generationCounter_++ * 7919U);
     const std::vector<std::pair<std::string, std::string>> airlines = {
         {"Conviasa", "V0"}, {"Avior", "AVR"}, {"Laser", "LER"}, {"Estelar", "ES"},
         {"Rutaca", "RUT"},  {"Turpial", "TUR"}, {"Transcarga", "CRG"}, {"Privado", "YV"}};
@@ -38,6 +41,9 @@ void FlightCatalog::generateRandom(int n, unsigned seed) {
     std::uniform_int_distribution<int> airlineD(0, (int)airlines.size() - 1);
     std::uniform_int_distribution<int> modelD(0, (int)models.size() - 1);
     std::uniform_int_distribution<int> gapD(0, 2), burstD(2, 7), numD(10, 999), opD(0, 1);
+    std::uniform_int_distribution<int> emergencyD(0, 15), charterD(0, 1);
+    std::uniform_int_distribution<int> fuelLandD(25, 80), fuelTakeoffD(85, 100);
+    std::set<std::string> usedIds;
 
     flights_.clear();
     int arrival = 0;
@@ -46,11 +52,17 @@ void FlightCatalog::generateRandom(int n, unsigned seed) {
         AircraftType type = AircraftType::COMERCIAL;
         if (name == "Transcarga") type = AircraftType::CARGA;
         else if (name == "Privado") type = AircraftType::PRIVADO;
-        else if (name == "Estelar" && rng() % 2) type = AircraftType::CHARTER;
+        else if (name == "Estelar" && charterD(rng)) type = AircraftType::CHARTER;
+        if (i > 0 && emergencyD(rng) == 0) type = AircraftType::EMERGENCIA;  // requerimiento M1
+
         Operation op = opD(rng) ? Operation::ATERRIZAJE : Operation::DESPEGUE;
-        double fuel = op == Operation::ATERRIZAJE ? 25 + rng() % 56 : 85 + rng() % 16;
-        std::string id = prefix + "-" + std::to_string(numD(rng));
-        flights_.push_back({id, name, models[modelD(rng)], type, op, arrival, burstD(rng), defaultPriority(type), fuel});
+        double fuel = op == Operation::ATERRIZAJE ? fuelLandD(rng) : fuelTakeoffD(rng);
+        std::string id;
+        do {
+            id = prefix + "-" + std::to_string(numD(rng));
+        } while (!usedIds.insert(id).second);
+        int priority = defaultPriority(type);
+        flights_.push_back({id, name, models[modelD(rng)], type, op, arrival, burstD(rng), priority, fuel});
         arrival += gapD(rng);
     }
 }

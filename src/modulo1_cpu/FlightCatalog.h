@@ -37,4 +37,5 @@ public:
 private:
     FlightCatalog() { loadDefault(); }
     std::vector<FlightSpec> flights_;
+    unsigned generationCounter_ = 0;
 };

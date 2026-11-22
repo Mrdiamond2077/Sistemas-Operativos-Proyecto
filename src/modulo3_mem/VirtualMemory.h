@@ -45,6 +45,7 @@ struct FrameInfo {
 struct TranslationResult {
     bool pageFault = false;
     bool swapOut = false;
+    bool invalidAddress = false;
     int pid = 0;
     int virtualPage = 0;
     int offset = 0;
@@ -67,10 +68,26 @@ public:
     void printSwap() const;
     void printStats() const;
 
-    int accesses() const { return accesses_; }
-    int pageFaults() const { return faults_; }
-    int swapWrites() const { return swapWrites_; }
-    double hitRate() const { return accesses_ > 0 ? 100.0 * (accesses_ - faults_) / accesses_ : 0.0; }
+    int accesses() const {
+        std::lock_guard<std::mutex> lk(m_);
+        return accesses_;
+    }
+    int pageFaults() const {
+        std::lock_guard<std::mutex> lk(m_);
+        return faults_;
+    }
+    int swapWrites() const {
+        std::lock_guard<std::mutex> lk(m_);
+        return swapWrites_;
+    }
+    int swapIns() const {
+        std::lock_guard<std::mutex> lk(m_);
+        return swapIns_;
+    }
+    double hitRate() const {
+        std::lock_guard<std::mutex> lk(m_);
+        return accesses_ > 0 ? 100.0 * (accesses_ - faults_) / accesses_ : 0.0;
+    }
 
 private:
     int selectVictimFrame();
@@ -91,5 +108,6 @@ private:
     int accesses_ = 0;
     int faults_ = 0;
     int swapWrites_ = 0;
+    int swapIns_ = 0;
     mutable std::mutex m_;
 };

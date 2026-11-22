@@ -10,6 +10,7 @@ void CpuScheduler::admit(FlightPCB* p, int now) {
     p->state = FlightState::LISTO;
     if (p->arrivalTime < 0) p->arrivalTime = now;
     ready_.push_back(p);
+    admitted_.push_back(p);
 }
 
 // Elige el mejor candidato de la cola de listos según el algoritmo.
@@ -88,8 +89,10 @@ bool CpuScheduler::tickExecuted(int now) {
     running_->remainingTime--;
     quantumUsed_++;
 
-    // Los que esperan en la cola acumulan tiempo de espera (y envejecen)
-    for (FlightPCB* p : ready_) {
+    // Espera real: todo vuelo admitido que no esté en CPU ni haya terminado.
+    // Antes solo se contaban los vuelos en ready_, subestimando la espera.
+    for (FlightPCB* p : admitted_) {
+        if (p == running_ || p->finishTime >= 0) continue;
         p->waitingTime++;
         if (aging_ && alg_ == CpuAlgorithm::PRIORIDAD && !p->emergency) {
             int aged = Aging::agedPriority(p->basePriority, p->waitingTime, agingInterval_);

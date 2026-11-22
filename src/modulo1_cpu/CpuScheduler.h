@@ -48,6 +48,7 @@ private:
     FlightState onBurstDone_;
 
     std::deque<FlightPCB*> ready_;
+    std::vector<FlightPCB*> admitted_;  // todos los vuelos admitidos, para medir espera real
     FlightPCB* running_ = nullptr;
     int quantumUsed_ = 0;
     int dispatches_ = 0;

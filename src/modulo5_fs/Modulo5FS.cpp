@@ -31,8 +31,9 @@ void menu(const Session& session) {
             "7. Ver tabla FAT y cadena de bloques de un archivo\n"
             "8. Ver Matriz de Control de Acceso y usuarios\n"
             "9. Formatear disco virtual (solo Administrador)\n"
+            "10. Desbloquear cuenta (solo Administrador)\n"
             "0. Volver al menu principal");
-        int op = Console::readInt("Seleccione una opcion", 0, 9, 0);
+        int op = Console::readInt("Seleccione una opcion", 0, 10, 0);
         if (op == 0) break;
         switch (op) {
             case 1: viewLog(session, Resource::BITACORA_VUELOS, "bitacora_vuelos.log"); break;
@@ -58,7 +59,7 @@ void menu(const Session& session) {
             case 8:
                 Console::header("MATRIZ DE CONTROL DE ACCESO");
                 session.ac->printMatrix();
-                if (session.can(Resource::SISTEMA_ARCHIVOS, P_READ)) {
+                if (session.require(Resource::SISTEMA_ARCHIVOS, P_READ, "Ver usuarios registrados")) {
                     std::cout << "\nUsuarios registrados:\n";
                     session.ac->printUsers();
                 }
@@ -71,6 +72,15 @@ void menu(const Session& session) {
                                     "Disco virtual formateado por " + session.user.username, true);
                         Console::ok("Disco virtual formateado.");
                     }
+                }
+                break;
+            case 10:
+                if (session.require(Resource::SISTEMA_ARCHIVOS, P_WRITE, "Desbloquear cuenta")) {
+                    std::string target = Console::readLine("Usuario a desbloquear: ");
+                    if (session.ac->unlock(target))
+                        Console::ok("Cuenta " + target + " desbloqueada.");
+                    else
+                        Console::error("No se pudo desbloquear '" + target + "' (no existe o no estaba bloqueada).");
                 }
                 break;
         }

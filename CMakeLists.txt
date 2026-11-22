@@ -4,6 +4,8 @@ project(AeropuertoMCP LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+find_package(Threads REQUIRED)
+
 add_executable(aeropuerto_mcp
     src/main.cpp
     src/common/Console.cpp
@@ -22,3 +24,4 @@ add_executable(aeropuerto_mcp
     src/modulo5_fs/Modulo5FS.cpp
     src/simulation/AirportSimulation.cpp
 )
+target_link_libraries(aeropuerto_mcp PRIVATE Threads::Threads)

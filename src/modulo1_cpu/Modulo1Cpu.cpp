@@ -137,6 +137,10 @@ void menu(const Session& session) {
                 if (session.require(Resource::PLANIFICADOR_CPU, P_READ, "Inspeccionar PCB")) {
                     const auto& fl = FlightCatalog::instance().flights();
                     FlightCatalog::instance().print();
+                    if (fl.empty()) {
+                        Console::warn("No hay vuelos para inspeccionar.");
+                        break;
+                    }
                     int idx = Console::readInt("Indice del vuelo", 0, (int)fl.size() - 1, 0);
                     auto pcb = FlightCatalog::makePCB(fl[idx], idx + 1);
                     FlightCatalog::printPCB(*pcb);
@@ -175,10 +179,17 @@ void menu(const Session& session) {
                 break;
             case 6:
                 if (session.require(Resource::PARAMETROS, P_WRITE, "Cambiar algoritmo CPU")) {
+                    CpuAlgorithm oldAlg = config().cpuAlgorithm;
+                    int oldQuantum = config().quantum;
                     Console::println("0=FCFS, 1=SJF, 2=SRTF, 3=PRIORIDAD, 4=ROUND ROBIN");
                     int a = Console::readInt("Algoritmo", 0, 4, (int)config().cpuAlgorithm);
                     config().cpuAlgorithm = static_cast<CpuAlgorithm>(a);
                     config().quantum = Console::readInt("Quantum (para Round Robin)", 1, 10, config().quantum);
+                    Logger::log(LogCategory::SEGURIDAD, "PARAMETROS",
+                                session.user.username + " cambio CPU " + toString(oldAlg) + "/" +
+                                    std::to_string(oldQuantum) + " -> " + toString(config().cpuAlgorithm) + "/" +
+                                    std::to_string(config().quantum),
+                                false);
                     Console::ok("Algoritmo activo: " + toString(config().cpuAlgorithm));
                 }
                 break;

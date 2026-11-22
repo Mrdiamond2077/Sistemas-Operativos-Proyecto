@@ -86,4 +86,8 @@ struct FlightPCB {
     bool cpuGranted = false;   // la torre le concedió 1 tick de CPU
     bool tickDone = false;     // el hilo terminó su tick
     bool burstDone = false;    // terminó toda su ráfaga
+
+    // El hilo del vuelo lo activa DESPUÉS de enterAirspace(). El despachador
+    // no concede CPU hasta verlo: evita esperar a un hilo bloqueado en el semáforo.
+    std::atomic<bool> airspaceEntered{false};
 };

@@ -1,5 +1,6 @@
 #include "AirportSimulation.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <iomanip>
@@ -59,6 +60,8 @@ void run(const Session& session) {
 
     std::atomic<int> currentTick{0};
     std::atomic<int> completedFlights{0};
+    std::vector<FlightPCB*> pendingAdmission;  // vuelos admitidos por radar, aún sin cupo de espacio aéreo
+    bool aborted = false;
     std::mutex baggageMutex;
     int totalBaggageCylinders = 0;
     int totalBaggageRequests = 0;
@@ -75,6 +78,7 @@ void run(const Session& session) {
 
             // Semáforo de capacidad del espacio aéreo (Módulo 2)
             runwayMgr.enterAirspace(pcb->flightId);
+            pcb->airspaceEntered.store(true, std::memory_order_release);
 
             // Fase 1: Ejecución controlada por el Planificador de CPU (tick a tick)
             while (true) {
@@ -155,7 +159,10 @@ void run(const Session& session) {
                 if (!sent[i] && pcbs[i]->arrivalTime <= now) {
                     sent[i] = true;
                     remaining--;
-                    radarBuffer.push(pcbs[i].get());
+                    if (!radarBuffer.push(pcbs[i].get())) {
+                        Logger::log(LogCategory::SISTEMA, "RADAR-DROP",
+                                    pcbs[i]->flightId + " no pudo entrar al buffer (productor detenido).", true);
+                    }
                     Logger::log(LogCategory::VUELOS, "RADAR-IN",
                                 pcbs[i]->flightId + " (" + toString(pcbs[i]->type) + ", " +
                                     toString(pcbs[i]->operation) + ") ingresado al buffer circular.",
@@ -173,14 +180,24 @@ void run(const Session& session) {
     int burstsFinished = 0;
     int now = 0;
 
-    while (burstsFinished < n) {
+    while (burstsFinished < n && !aborted) {
         currentTick = now;
-        while (auto item = radarBuffer.tryPop()) {
-            scheduler.admit(*item, now);
+        while (auto item = radarBuffer.tryPop()) pendingAdmission.push_back(*item);
+
+        // Admitir solo vuelos que ya obtuvieron cupo de espacio aéreo; si no,
+        // conservarlos en pendingAdmission para reintentar en el próximo tick.
+        for (auto it = pendingAdmission.begin(); it != pendingAdmission.end();) {
+            if (!(*it)->airspaceEntered.load(std::memory_order_acquire)) {
+                ++it;
+                continue;
+            }
+            FlightPCB* p = *it;
+            scheduler.admit(p, now);
             Logger::log(LogCategory::CPU, "TORRE",
-                        (*item)->flightId + " admitido a cola de LISTOS (prio=" +
-                            std::to_string((*item)->priority) + ", rafaga=" + std::to_string((*item)->burstTime) + ")",
+                        p->flightId + " admitido a cola de LISTOS (prio=" + std::to_string(p->priority) +
+                            ", rafaga=" + std::to_string(p->burstTime) + ")",
                         true);
+            it = pendingAdmission.erase(it);
         }
 
         FlightPCB* cur = scheduler.dispatch(now);
@@ -196,10 +213,28 @@ void run(const Session& session) {
             }
             cur->cv.notify_one();
 
-            // Esperar a que el hilo del vuelo procese este tick
+            // Esperar a que el hilo del vuelo procese este tick. El timeout
+            // evita un hang permanente si el handshake falla por otro motivo.
+            bool tickDone = false;
             {
                 std::unique_lock<std::mutex> lk(cur->m);
-                cur->cv.wait(lk, [&] { return cur->tickDone; });
+                tickDone = cur->cv.wait_for(lk, std::chrono::seconds(5), [&] { return cur->tickDone; });
+            }
+            if (!tickDone) {
+                Logger::log(LogCategory::SISTEMA, "TIMEOUT",
+                            "No se recibio tick de " + cur->flightId + "; abortando fase CPU.", true);
+                for (auto& p : pcbs) {
+                    {
+                        std::lock_guard<std::mutex> lk(p->m);
+                        p->cpuGranted = false;
+                        p->tickDone = true;
+                        p->burstDone = true;
+                    }
+                    p->cv.notify_all();
+                }
+                aborted = true;
+                radarBuffer.stop();
+                break;
             }
 
             if (scheduler.tickExecuted(now)) {
@@ -227,8 +262,10 @@ void run(const Session& session) {
     Console::header("RESUMEN DE LA SIMULACION INTEGRADA");
     double sumWait = 0, sumTurn = 0;
     for (const auto& p : pcbs) {
-        sumWait += p->waitingTime;
-        sumTurn += (p->finishTime > 0 ? p->finishTime : now) - p->arrivalTime;
+        int turn = (p->finishTime > 0 ? p->finishTime : now) - p->arrivalTime;
+        int wait = std::max(0, turn - p->burstTime);
+        sumWait += wait;  // incluye espera en buffer/espacio aéreo, no solo en cola LISTO
+        sumTurn += turn;
     }
 
     std::cout << std::fixed << std::setprecision(2)
@@ -241,8 +278,8 @@ void run(const Session& session) {
               << "\n"
               << "  [Mod 2] Concesiones Pista   : " << runwayMgr.totalGrants() << " (0 deadlocks)\n"
               << "  [Mod 3] Mem Virtual (" << toString(config().pageAlgorithm) << ") : " << radarMem.accesses()
-              << " accesos, " << radarMem.pageFaults() << " fallos, acierto=" << radarMem.hitRate() << "%, Swap="
-              << radarMem.swapWrites() << "\n"
+              << " accesos, " << radarMem.pageFaults() << " fallos, acierto=" << radarMem.hitRate() << "%, Swap OUT/IN="
+              << radarMem.swapWrites() << "/" << radarMem.swapIns() << "\n"
               << "  [Mod 4] Equipaje (" << toString(config().diskAlgorithm) << ")    : " << totalBaggageRequests
               << " maletas, recorrido total=" << totalBaggageCylinders << " cilindros\n"
               << "  [Mod 5] Bitacora persistida : " << FileSystem::instance().path() << "\n";

@@ -46,6 +46,8 @@ class AccessControl {
 public:
     AccessControl();
     std::optional<User> login(const std::string& username, const std::string& password);
+    void loadState();                                  // recupera bloqueos desde seguridad.log
+    bool unlock(const std::string& username);           // desbloqueo administrativo
     bool check(Role role, Resource res, uint8_t perm) const;
     uint8_t rights(Role role, Resource res) const;
     void printMatrix() const;

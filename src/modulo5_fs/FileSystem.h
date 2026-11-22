@@ -56,7 +56,7 @@ public:
     bool createFile(const std::string& name);
     bool removeFile(const std::string& name);
     bool exists(const std::string& name);
-    bool append(const std::string& name, const std::string& data);
+    bool append(const std::string& name, const std::string& data);  // bloquea m_
     std::string read(const std::string& name);
 
     std::vector<DirEntry> listDirectory();
@@ -72,7 +72,10 @@ private:
     FileSystem() = default;
     int findEntry(const std::string& name) const;
     int allocateBlock();
-    void flushMetadata();
+    bool flushMetadata();
+    bool appendUnlocked(const std::string& name, const std::string& data);
+    std::string readUnlocked(const std::string& name);
+    void initializeEmpty();
     long long dataOffset() const;
 
     std::mutex m_;

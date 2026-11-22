@@ -39,7 +39,7 @@ void compareReplacementAlgorithms() {
         std::lock_guard<std::mutex> lk(Console::mutex());
         std::cout << Color::BOLD << std::left << std::setw(14) << "Algoritmo" << std::setw(12) << "Accesos"
                   << std::setw(12) << "Fallos" << std::setw(14) << "Tasa Acierto"
-                  << "Escrituras Swap" << Color::RESET << "\n";
+                  << "Swap OUT/IN" << Color::RESET << "\n";
         std::cout << std::string(64, '-') << "\n";
     }
 
@@ -54,7 +54,7 @@ void compareReplacementAlgorithms() {
         std::lock_guard<std::mutex> lk(Console::mutex());
         std::cout << std::left << std::setw(14) << toString(a) << std::setw(12) << vm.accesses() << std::setw(12)
                   << vm.pageFaults() << std::fixed << std::setprecision(1) << std::setw(13) << vm.hitRate() << "% "
-                  << vm.swapWrites() << "\n";
+                  << vm.swapWrites() << "/" << vm.swapIns() << "\n";
     }
     Logger::log(LogCategory::MEMORIA, "MEM-COMP",
                 "Comparacion FIFO/LRU/Reloj con " + std::to_string(frames) + " marcos y " + std::to_string(refs) +
@@ -107,14 +107,18 @@ void menu(const Session& session) {
                 if (session.require(Resource::SIM_MEMORIA, P_EXEC, "Simulador de traduccion de direcciones"))
                     interactiveTraceDemo();
                 break;
-            case 3:
-                if (session.require(Resource::RADAR, P_READ, "Leer trazas de radar/memoria") ||
-                    session.require(Resource::LOG_MEMORIA, P_READ, "Leer memoria.log")) {
+            case 3: {
+                // Evitar require() sobre RADAR para el técnico: generaría un DENEGADO falso.
+                bool allowed = session.can(Resource::RADAR, P_READ)
+                                   ? session.require(Resource::RADAR, P_READ, "Leer trazas de radar/memoria")
+                                   : session.require(Resource::LOG_MEMORIA, P_READ, "Leer memoria.log");
+                if (allowed) {
                     std::string content = FileSystem::instance().read("memoria.log");
                     Console::header("CONTENIDO DE memoria.log");
                     Console::println(content.empty() ? "(Sin registros aun)" : content);
                 }
                 break;
+            }
             case 4:
                 if (session.require(Resource::PARAMETROS, P_WRITE, "Configurar Memoria Virtual")) {
                     Console::println("0=FIFO, 1=LRU, 2=RELOJ");

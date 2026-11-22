@@ -1,7 +1,7 @@
 #include "Console.h"
 
-#include <cstdlib>
 #include <iostream>
+#include <stdexcept>
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -58,8 +58,7 @@ std::string Console::readLine(const std::string& prompt) {
     }
     std::string line;
     if (!std::getline(std::cin, line)) {
-        std::cout << "\nEntrada finalizada. Saliendo..." << std::endl;
-        std::exit(0);
+        throw std::runtime_error("Entrada finalizada.");
     }
     // quitar \r (entradas redirigidas desde archivos Windows)
     while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();

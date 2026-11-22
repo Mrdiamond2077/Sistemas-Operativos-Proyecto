@@ -13,6 +13,10 @@ FileSystem& FileSystem::instance() {
     return fs;
 }
 
+namespace {
+bool validName(const std::string& name) { return !name.empty() && name.size() < FS_NAME_LEN; }
+}  // namespace
+
 long long FileSystem::dataOffset() const {
     return static_cast<long long>(sizeof(SuperBlock)) +
            static_cast<long long>(sizeof(DirEntry)) * FS_MAX_FILES +
@@ -25,71 +29,51 @@ bool FileSystem::mount(const std::string& path) {
     disk_.close();
     disk_.open(path_, std::ios::in | std::ios::out | std::ios::binary);
     if (!disk_.is_open()) {
-        // Crear archivo nuevo y formatear
         std::ofstream create(path_, std::ios::binary | std::ios::trunc);
         if (!create.is_open()) return false;
         create.close();
         disk_.open(path_, std::ios::in | std::ios::out | std::ios::binary);
         if (!disk_.is_open()) return false;
         mounted_ = true;
-        // Formatear sin volver a bloquear m_
-        std::memset(&sb_, 0, sizeof(sb_));
-        std::memcpy(sb_.magic, "MCPFS10", 8);
-        sb_.blockSize = FS_BLOCK_SIZE;
-        sb_.numBlocks = FS_NUM_BLOCKS;
-        sb_.maxFiles = FS_MAX_FILES;
-        sb_.freeBlocks = FS_NUM_BLOCKS;
-        sb_.formattedAt = static_cast<int64_t>(std::time(nullptr));
-
-        std::memset(dir_, 0, sizeof(dir_));
-        fat_.assign(FS_NUM_BLOCKS, FAT_FREE);
-        flushMetadata();
-
-        // Reservar espacio de bloques de datos en disco
-        std::vector<char> zero(FS_BLOCK_SIZE, 0);
-        disk_.seekp(dataOffset(), std::ios::beg);
-        for (int i = 0; i < FS_NUM_BLOCKS; ++i) {
-            disk_.write(zero.data(), FS_BLOCK_SIZE);
-        }
-        disk_.flush();
+        initializeEmpty();
         return true;
     }
 
-    // Leer metadatos existentes
-    disk_.seekg(0, std::ios::beg);
-    disk_.read(reinterpret_cast<char*>(&sb_), sizeof(sb_));
-    if (!disk_.good() || std::memcmp(sb_.magic, "MCPFS10", 7) != 0 || sb_.numBlocks != FS_NUM_BLOCKS) {
+    auto reformat = [&]() {
         disk_.clear();
         mounted_ = true;
-        std::memset(&sb_, 0, sizeof(sb_));
-        std::memcpy(sb_.magic, "MCPFS10", 8);
-        sb_.blockSize = FS_BLOCK_SIZE;
-        sb_.numBlocks = FS_NUM_BLOCKS;
-        sb_.maxFiles = FS_MAX_FILES;
-        sb_.freeBlocks = FS_NUM_BLOCKS;
-        sb_.formattedAt = static_cast<int64_t>(std::time(nullptr));
-        std::memset(dir_, 0, sizeof(dir_));
-        fat_.assign(FS_NUM_BLOCKS, FAT_FREE);
-        flushMetadata();
-        std::vector<char> zero(FS_BLOCK_SIZE, 0);
-        disk_.seekp(dataOffset(), std::ios::beg);
-        for (int i = 0; i < FS_NUM_BLOCKS; ++i) disk_.write(zero.data(), FS_BLOCK_SIZE);
-        disk_.flush();
+        initializeEmpty();
         return true;
+    };
+
+    disk_.clear();
+    disk_.seekg(0, std::ios::beg);
+    disk_.read(reinterpret_cast<char*>(&sb_), sizeof(sb_));
+    if (!disk_.good() || std::memcmp(sb_.magic, "MCPFS10\0", 8) != 0 ||
+        sb_.blockSize != FS_BLOCK_SIZE || sb_.numBlocks != FS_NUM_BLOCKS ||
+        sb_.maxFiles != FS_MAX_FILES || sb_.freeBlocks < 0 || sb_.freeBlocks > FS_NUM_BLOCKS) {
+        return reformat();
     }
 
     disk_.read(reinterpret_cast<char*>(dir_), sizeof(dir_));
-    fat_.resize(FS_NUM_BLOCKS);
+    if (!disk_.good()) return reformat();
+
+    fat_.assign(FS_NUM_BLOCKS, FAT_FREE);
     disk_.read(reinterpret_cast<char*>(fat_.data()), static_cast<std::streamsize>(sizeof(int32_t) * FS_NUM_BLOCKS));
+    if (!disk_.good()) return reformat();
+
+    int allocated = 0;
+    for (int32_t v : fat_)
+        if (v != FAT_FREE) allocated++;
+    if (allocated != FS_NUM_BLOCKS - sb_.freeBlocks) return reformat();
+
     mounted_ = true;
     return true;
 }
 
-void FileSystem::format() {
-    std::lock_guard<std::mutex> lk(m_);
-    if (!mounted_) return;
+void FileSystem::initializeEmpty() {
     std::memset(&sb_, 0, sizeof(sb_));
-    std::memcpy(sb_.magic, "MCPFS10", 8);
+    std::memcpy(sb_.magic, "MCPFS10\0", 8);
     sb_.blockSize = FS_BLOCK_SIZE;
     sb_.numBlocks = FS_NUM_BLOCKS;
     sb_.maxFiles = FS_MAX_FILES;
@@ -98,24 +82,37 @@ void FileSystem::format() {
 
     std::memset(dir_, 0, sizeof(dir_));
     fat_.assign(FS_NUM_BLOCKS, FAT_FREE);
-    flushMetadata();
 
     std::vector<char> zero(FS_BLOCK_SIZE, 0);
+    disk_.clear();
     disk_.seekp(dataOffset(), std::ios::beg);
-    for (int i = 0; i < FS_NUM_BLOCKS; ++i) {
-        disk_.write(zero.data(), FS_BLOCK_SIZE);
-    }
+    for (int i = 0; i < FS_NUM_BLOCKS; ++i) disk_.write(zero.data(), FS_BLOCK_SIZE);
     disk_.flush();
+    flushMetadata();
 }
 
-void FileSystem::flushMetadata() {
+void FileSystem::format() {
+    std::lock_guard<std::mutex> lk(m_);
+    if (!mounted_) return;
+
+    // Conservar auditoría de seguridad: formatear no debe borrar el historial.
+    const std::string audit = readUnlocked("seguridad.log");
+    initializeEmpty();
+    if (!audit.empty()) appendUnlocked("seguridad.log", audit);
+}
+
+bool FileSystem::flushMetadata() {
     disk_.clear();
     disk_.seekp(0, std::ios::beg);
+    // Orden debe coincidir con dataOffset()/mount(): SuperBlock | Directorio | FAT.
     disk_.write(reinterpret_cast<const char*>(&sb_), sizeof(sb_));
+    if (!disk_.good()) return false;
     disk_.write(reinterpret_cast<const char*>(dir_), sizeof(dir_));
+    if (!disk_.good()) return false;
     disk_.write(reinterpret_cast<const char*>(fat_.data()),
                 static_cast<std::streamsize>(sizeof(int32_t) * FS_NUM_BLOCKS));
     disk_.flush();
+    return disk_.good();
 }
 
 int FileSystem::findEntry(const std::string& name) const {
@@ -140,7 +137,7 @@ int FileSystem::allocateBlock() {
 
 bool FileSystem::createFile(const std::string& name) {
     std::lock_guard<std::mutex> lk(m_);
-    if (!mounted_ || name.empty() || name.size() >= FS_NAME_LEN) return false;
+    if (!mounted_ || !validName(name)) return false;
     if (findEntry(name) >= 0) return true;
 
     for (int i = 0; i < FS_MAX_FILES; ++i) {
@@ -154,8 +151,7 @@ bool FileSystem::createFile(const std::string& name) {
             dir_[i].blockCount = 0;
             dir_[i].created = static_cast<int64_t>(std::time(nullptr));
             dir_[i].modified = dir_[i].created;
-            flushMetadata();
-            return true;
+            return flushMetadata();
         }
     }
     return false;
@@ -168,16 +164,24 @@ bool FileSystem::removeFile(const std::string& name) {
     if (idx < 0) return false;
 
     int32_t b = dir_[idx].firstBlock;
-    while (b >= 0 && b < FS_NUM_BLOCKS) {
+    std::vector<bool> visited(FS_NUM_BLOCKS, false);
+    std::vector<char> zero(FS_BLOCK_SIZE, 0);
+    for (int step = 0; step < dir_[idx].blockCount && b >= 0 && b < FS_NUM_BLOCKS; ++step) {
+        if (visited[b]) break;  // FAT cíclica: cortar antes de girar sin fin
+        visited[b] = true;
         int32_t next = fat_[b];
         fat_[b] = FAT_FREE;
         sb_.freeBlocks++;
+        disk_.clear();
+        disk_.seekp(dataOffset() + static_cast<long long>(b) * FS_BLOCK_SIZE, std::ios::beg);
+        disk_.write(zero.data(), FS_BLOCK_SIZE);
+        if (!disk_.good()) return false;
         if (next == FAT_EOF) break;
+        if (next == FAT_FREE || next < 0 || next >= FS_NUM_BLOCKS) break;  // cadena corrupta
         b = next;
     }
     std::memset(&dir_[idx], 0, sizeof(DirEntry));
-    flushMetadata();
-    return true;
+    return flushMetadata();
 }
 
 bool FileSystem::exists(const std::string& name) {
@@ -187,11 +191,14 @@ bool FileSystem::exists(const std::string& name) {
 
 bool FileSystem::append(const std::string& name, const std::string& data) {
     std::lock_guard<std::mutex> lk(m_);
-    if (!mounted_ || data.empty()) return mounted_;
+    return appendUnlocked(name, data);
+}
+
+bool FileSystem::appendUnlocked(const std::string& name, const std::string& data) {
+    if (!mounted_ || !validName(name) || data.empty()) return false;
 
     int idx = findEntry(name);
     if (idx < 0) {
-        // Crear automáticamente si hay espacio en el directorio
         for (int i = 0; i < FS_MAX_FILES; ++i) {
             if (!dir_[i].used) {
                 std::memset(&dir_[i], 0, sizeof(DirEntry));
@@ -199,7 +206,10 @@ bool FileSystem::append(const std::string& name, const std::string& data) {
                 dir_[i].used = 1;
                 dir_[i].firstBlock = -1;
                 dir_[i].lastBlock = -1;
+                dir_[i].size = 0;
+                dir_[i].blockCount = 0;
                 dir_[i].created = static_cast<int64_t>(std::time(nullptr));
+                dir_[i].modified = dir_[i].created;
                 idx = i;
                 break;
             }
@@ -215,7 +225,7 @@ bool FileSystem::append(const std::string& name, const std::string& data) {
             int nb = allocateBlock();
             if (nb < 0) {
                 flushMetadata();
-                return false;  // Disco lleno
+                return false;  // Disco lleno o directorio lleno
             }
             if (dir_[idx].firstBlock < 0) {
                 dir_[idx].firstBlock = nb;
@@ -235,18 +245,25 @@ bool FileSystem::append(const std::string& name, const std::string& data) {
         long long pos = dataOffset() + static_cast<long long>(curBlock) * FS_BLOCK_SIZE + usedInLast;
         disk_.seekp(pos, std::ios::beg);
         disk_.write(data.data() + offset, chunk);
+        if (!disk_.good()) {
+            flushMetadata();
+            return false;
+        }
 
         dir_[idx].size += chunk;
         offset += chunk;
     }
 
     dir_[idx].modified = static_cast<int64_t>(std::time(nullptr));
-    flushMetadata();
-    return true;
+    return flushMetadata();
 }
 
 std::string FileSystem::read(const std::string& name) {
     std::lock_guard<std::mutex> lk(m_);
+    return readUnlocked(name);
+}
+
+std::string FileSystem::readUnlocked(const std::string& name) {
     if (!mounted_) return "";
     int idx = findEntry(name);
     if (idx < 0 || dir_[idx].size == 0) return "";
@@ -263,10 +280,13 @@ std::string FileSystem::read(const std::string& name) {
         long long pos = dataOffset() + static_cast<long long>(b) * FS_BLOCK_SIZE;
         disk_.seekg(pos, std::ios::beg);
         disk_.read(buf.data(), toRead);
-        out.append(buf.data(), toRead);
-        remaining -= toRead;
+        std::streamsize got = disk_.gcount();
+        if (got <= 0) break;
+        out.append(buf.data(), static_cast<size_t>(got));
+        remaining -= static_cast<int>(got);
+        if (got < toRead) break;  // disco truncado: no inventar bytes
         b = fat_[b];
-        if (b == FAT_EOF) break;
+        if (b == FAT_EOF || b == FAT_FREE || b < 0 || b >= FS_NUM_BLOCKS) break;
     }
     return out;
 }
@@ -286,10 +306,14 @@ std::vector<int> FileSystem::blockChain(const std::string& name) {
     int idx = findEntry(name);
     if (idx < 0) return chain;
     int32_t b = dir_[idx].firstBlock;
-    while (b >= 0 && b < FS_NUM_BLOCKS) {
+    std::vector<bool> visited(FS_NUM_BLOCKS, false);
+    for (int step = 0; step < dir_[idx].blockCount && b >= 0 && b < FS_NUM_BLOCKS; ++step) {
+        if (visited[b]) break;
+        visited[b] = true;
         chain.push_back(b);
-        b = fat_[b];
-        if (b == FAT_EOF) break;
+        int32_t next = fat_[b];
+        if (next == FAT_EOF || next == FAT_FREE || next < 0 || next >= FS_NUM_BLOCKS) break;
+        b = next;
     }
     return chain;
 }
@@ -312,7 +336,7 @@ void FileSystem::printDirectory() {
 void FileSystem::printFAT(int maxBlocks) {
     std::lock_guard<std::mutex> lk(m_);
     std::lock_guard<std::mutex> clk(Console::mutex());
-    int n = std::min(maxBlocks, FS_NUM_BLOCKS);
+    int n = std::clamp(maxBlocks, 0, FS_NUM_BLOCKS);
     std::cout << Color::CYAN << "Tabla de Asignacion (FAT) - Primeros " << n << " bloques:\n" << Color::RESET;
     for (int i = 0; i < n; ++i) {
         std::cout << "[" << std::setw(3) << i << ":";
@@ -327,6 +351,15 @@ void FileSystem::printFAT(int maxBlocks) {
 
 void FileSystem::printChain(const std::string& name) {
     auto chain = blockChain(name);
+    std::string terminal = "EOF";
+    if (!chain.empty()) {
+        std::lock_guard<std::mutex> dataLk(m_);
+        int32_t tail = fat_[chain.back()];
+        if (tail == FAT_EOF) terminal = "EOF";
+        else if (tail == FAT_FREE) terminal = "FREE (cadena rota)";
+        else if (tail < 0 || tail >= FS_NUM_BLOCKS) terminal = "INVALIDO";
+        else terminal = "INCOMPLETA -> " + std::to_string(tail);
+    }
     std::lock_guard<std::mutex> lk(Console::mutex());
     if (chain.empty()) {
         std::cout << Color::GRAY << "El archivo '" << name << "' no tiene bloques asignados o no existe."
@@ -335,7 +368,7 @@ void FileSystem::printChain(const std::string& name) {
     }
     std::cout << Color::CYAN << "Cadena de bloques de '" << name << "': " << Color::RESET;
     for (size_t i = 0; i < chain.size(); ++i) {
-        std::cout << chain[i] << (i + 1 < chain.size() ? " -> " : " -> EOF\n");
+        std::cout << chain[i] << (i + 1 < chain.size() ? " -> " : " -> " + terminal + "\n");
     }
     std::cout << std::flush;
 }

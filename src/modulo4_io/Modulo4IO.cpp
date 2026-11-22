@@ -1,5 +1,6 @@
 #include "Modulo4IO.h"
 
+#include <algorithm>
 #include <iomanip>
 #include <iostream>
 #include <vector>
@@ -83,8 +84,10 @@ void menu(const Session& session) {
                     int a = Console::readInt("Algoritmo", 0, 3, (int)config().diskAlgorithm);
                     config().diskAlgorithm = static_cast<DiskAlgorithm>(a);
                     config().diskCylinders = Console::readInt("Total de cilindros", 50, 500, config().diskCylinders);
+                    config().diskHeadStart = std::clamp(config().diskHeadStart, 0, config().diskCylinders - 1);
                     config().diskHeadStart =
                         Console::readInt("Posicion inicial cabeza", 0, config().diskCylinders - 1, config().diskHeadStart);
+                    config().diskHeadStart = std::clamp(config().diskHeadStart, 0, config().diskCylinders - 1);
                     Console::ok("Parametros de E/S actualizados.");
                 }
                 break;

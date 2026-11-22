@@ -25,31 +25,36 @@ void RunwayManager::leaveAirspace(const std::string& flightId) {
 }
 
 ResourceAllocation RunwayManager::acquireRunwayAndTaxiway(const std::string& flightId, bool emergency) {
-    std::unique_lock<std::mutex> lk(m_);
-    if (emergency) waitingEmergencies_++;
+    int r = -1;
+    int t = -1;
+    {
+        std::unique_lock<std::mutex> lk(m_);
+        if (emergency) waitingEmergencies_++;
 
-    auto findFree = [](const std::vector<bool>& v) -> int {
-        for (int i = 0; i < (int)v.size(); ++i)
-            if (!v[i]) return i;
-        return -1;
-    };
+        auto findFree = [](const std::vector<bool>& v) -> int {
+            for (int i = 0; i < (int)v.size(); ++i)
+                if (!v[i]) return i;
+            return -1;
+        };
 
-    // Espera condicional: si no es emergencia y hay emergencias esperando, cede el paso
-    cv_.wait(lk, [&] {
-        if (!emergency && waitingEmergencies_ > 0) return false;
-        return findFree(runwayBusy_) >= 0 && findFree(taxiwayBusy_) >= 0;
-    });
+        // Espera condicional: si no es emergencia y hay emergencias esperando, cede el paso
+        cv_.wait(lk, [&] {
+            if (!emergency && waitingEmergencies_ > 0) return false;
+            return findFree(runwayBusy_) >= 0 && findFree(taxiwayBusy_) >= 0;
+        });
 
-    if (emergency) waitingEmergencies_--;
+        if (emergency) waitingEmergencies_--;
 
-    int r = findFree(runwayBusy_);
-    int t = findFree(taxiwayBusy_);
-    runwayBusy_[r] = true;
-    runwayOwner_[r] = flightId;
-    taxiwayBusy_[t] = true;
-    taxiwayOwner_[t] = flightId;
-    totalGrants_++;
+        r = findFree(runwayBusy_);
+        t = findFree(taxiwayBusy_);
+        runwayBusy_[r] = true;
+        runwayOwner_[r] = flightId;
+        taxiwayBusy_[t] = true;
+        taxiwayOwner_[t] = flightId;
+        totalGrants_++;
+    }
 
+    // Log fuera del mutex: la E/S del disco virtual no bloquea las concesiones.
     Logger::log(LogCategory::SYNC, "PISTA",
                 flightId + " adquirio Pista #" + std::to_string(r + 1) + " y Rodaje #" + std::to_string(t + 1) +
                     (emergency ? " [EMERGENCIA]" : ""),

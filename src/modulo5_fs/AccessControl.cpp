@@ -1,10 +1,32 @@
 #include "AccessControl.h"
 
+#include <algorithm>
 #include <iomanip>
 #include <iostream>
+#include <sstream>
 
 #include "../common/Console.h"
 #include "../common/Logger.h"
+#include "FileSystem.h"
+
+namespace {
+// Comparación de hashes en tiempo constante (evita timing attacks).
+bool constantTimeEqual(uint64_t a, uint64_t b) {
+    uint64_t diff = 0;
+    for (int i = 0; i < 8; ++i) {
+        uint64_t shift = static_cast<uint64_t>(i) * 8;
+        diff |= ((a >> shift) & 0xFFULL) ^ ((b >> shift) & 0xFFULL);
+    }
+    return diff == 0;
+}
+
+void persistAccountState(const User& u) {
+    std::ostringstream line;
+    line << "[ESTADO-CUENTA] user=" << u.username << " locked=" << (u.locked ? 1 : 0)
+         << " attempts=" << u.failedAttempts << "\n";
+    FileSystem::instance().append("seguridad.log", line.str());
+}
+}  // namespace
 
 std::string toString(Role r) {
     switch (r) {
@@ -45,7 +67,7 @@ std::string permString(uint8_t p) {
 
 // FNV-1a de 64 bits con "sal" = nombre de usuario. Nunca se guarda la clave en claro.
 uint64_t AccessControl::hashPassword(const std::string& user, const std::string& password) {
-    uint64_t h = 1469598103934665603ULL;
+    uint64_t h = 14695981039346656037ULL;  // FNV-1a 64 offset basis (0xCBF29CE484222325)
     std::string data = "MCP-AEROPUERTO:" + user + ":" + password;
     for (unsigned char c : data) {
         h ^= c;
@@ -89,8 +111,9 @@ std::optional<User> AccessControl::login(const std::string& username, const std:
             Logger::log(LogCategory::SEGURIDAD, "LOGIN", "Intento de acceso a cuenta bloqueada: " + username, false);
             return std::nullopt;
         }
-        if (u.passwordHash == hashPassword(username, password)) {
+        if (constantTimeEqual(u.passwordHash, hashPassword(username, password))) {
             u.failedAttempts = 0;
+            persistAccountState(u);
             Logger::log(LogCategory::SEGURIDAD, "LOGIN",
                         "Inicio de sesion exitoso: " + username + " (" + toString(u.role) + ")", false);
             return u;
@@ -106,6 +129,7 @@ std::optional<User> AccessControl::login(const std::string& username, const std:
         } else {
             Console::error("Credenciales invalidas (intento " + std::to_string(u.failedAttempts) + " de 3).");
         }
+        persistAccountState(u);
         return std::nullopt;
     }
     Logger::log(LogCategory::SEGURIDAD, "LOGIN", "Usuario inexistente: " + username, false);
@@ -113,9 +137,57 @@ std::optional<User> AccessControl::login(const std::string& username, const std:
     return std::nullopt;
 }
 
-uint8_t AccessControl::rights(Role role, Resource res) const { return matrix_[(int)role][(int)res]; }
+void AccessControl::loadState() {
+    std::istringstream in(FileSystem::instance().read("seguridad.log"));
+    std::string line;
+    while (std::getline(in, line)) {
+        if (line.rfind("[ESTADO-CUENTA] ", 0) != 0) continue;
+        std::istringstream fields(line);
+        std::string token, user, lockedValue, attemptsValue;
+        fields >> token;  // marcador
+        while (fields >> token) {
+            std::size_t eq = token.find('=');
+            if (eq == std::string::npos) continue;
+            std::string key = token.substr(0, eq);
+            std::string value = token.substr(eq + 1);
+            if (key == "user") user = value;
+            else if (key == "locked") lockedValue = value;
+            else if (key == "attempts") attemptsValue = value;
+        }
+        for (auto& u : users_) {
+            if (u.username != user) continue;
+            u.locked = (lockedValue == "1");
+            if (!attemptsValue.empty()) {
+                try {
+                    u.failedAttempts = std::clamp(std::stoi(attemptsValue), 0, 3);
+                } catch (...) {
+                    u.failedAttempts = 0;
+                }
+            }
+        }
+    }
+}
+
+bool AccessControl::unlock(const std::string& username) {
+    for (auto& u : users_) {
+        if (u.username != username) continue;
+        if (!u.locked) return false;
+        u.locked = false;
+        u.failedAttempts = 0;
+        persistAccountState(u);
+        Logger::log(LogCategory::SEGURIDAD, "CUENTA", "Cuenta desbloqueada: " + username, false);
+        return true;
+    }
+    return false;
+}
+
+uint8_t AccessControl::rights(Role role, Resource res) const {
+    if ((int)role < 0 || (int)role >= 3 || res >= Resource::COUNT) return P_NONE;
+    return matrix_[(int)role][(int)res];
+}
 
 bool AccessControl::check(Role role, Resource res, uint8_t perm) const {
+    if ((int)role < 0 || (int)role >= 3 || res >= Resource::COUNT) return false;
     return (matrix_[(int)role][(int)res] & perm) == perm;
 }
 
@@ -139,7 +211,7 @@ void AccessControl::printUsers() const {
     std::lock_guard<std::mutex> lk(Console::mutex());
     for (const auto& u : users_) {
         std::cout << "  " << std::left << std::setw(14) << u.username << std::setw(28) << toString(u.role)
-                  << "hash=" << std::hex << u.passwordHash << std::dec << (u.locked ? "  [BLOQUEADA]" : "") << "\n";
+                  << (u.locked ? "[BLOQUEADA]" : "[ACTIVA]") << "\n";
     }
     std::cout << std::flush;
 }

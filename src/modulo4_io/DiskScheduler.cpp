@@ -12,6 +12,7 @@ DiskPlanResult DiskScheduler::schedule(DiskAlgorithm alg, int initialHead, int m
                                        const std::vector<BaggageRequest>& requests, bool directionUp) {
     DiskPlanResult res;
     res.alg = alg;
+    if (maxCylinders < 1) maxCylinders = 1;  // defensa contra API pública con parámetros inválidos
     res.initialHead = std::clamp(initialHead, 0, maxCylinders - 1);
 
     if (requests.empty()) return res;
@@ -65,16 +66,14 @@ DiskPlanResult DiskScheduler::schedule(DiskAlgorithm alg, int initialHead, int m
 
             if (directionUp) {
                 for (int c : right) moveTo(c);
-                if (!left.empty()) {
-                    if (head != maxCylinders - 1) moveTo(maxCylinders - 1);
-                    for (int c : left) moveTo(c);
-                }
+                // SCAN real llega siempre al extremo antes de invertir, aunque
+                // no haya solicitudes del lado opuesto.
+                if (head != maxCylinders - 1) moveTo(maxCylinders - 1);
+                for (int c : left) moveTo(c);
             } else {
                 for (int c : left) moveTo(c);
-                if (!right.empty()) {
-                    if (head != 0) moveTo(0);
-                    for (int c : right) moveTo(c);
-                }
+                if (head != 0) moveTo(0);
+                for (int c : right) moveTo(c);
             }
             break;
         }
@@ -107,6 +106,7 @@ DiskPlanResult DiskScheduler::schedule(DiskAlgorithm alg, int initialHead, int m
 
 std::vector<BaggageRequest> DiskScheduler::generateRandomRequests(int count, int maxCylinders, unsigned seed) {
     std::mt19937 rng(seed);
+    if (maxCylinders < 1) maxCylinders = 1;
     std::uniform_int_distribution<int> cylD(0, maxCylinders - 1);
     std::uniform_int_distribution<int> flD(100, 999);
     std::vector<BaggageRequest> out;

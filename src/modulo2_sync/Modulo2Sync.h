@@ -11,4 +11,5 @@ void menu(const Session& session);
 void demoProducerConsumer();
 void demoAging();
 void printCoffmanProof();
+void demoCoffman();
 }  // namespace Modulo2Sync
